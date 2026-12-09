@@ -1,4 +1,4 @@
-== INSTALACION (o actualizacion) - version 2.0.2 ==
+== INSTALACION (o actualizacion) - version 2.0.3 ==
 
 - Copiar el YaloPrinterService.exe compilado (npm run build && npm run packing -> dist) en la carpeta "resources".
 - Doble click en "install". Pide permisos de administrador.
@@ -10,6 +10,8 @@
 - Arranca solo al prender la PC (con retardo, para esperar la red) y se reinicia solo si se cae.
 - Queda en %ProgramFiles%\Yalo\PrintAgent. La carpeta del paquete se puede borrar despues de instalar.
 - Logs y datos (cola, impresoras): %ProgramData%\Yalo\PrintAgent (servicio.log)
+- Log de diagnostico (para soporte): %ProgramData%\Yalo\PrintAgent\logs\diagnostico-AAAA-MM-DD.log (un archivo por dia, se conservan 7).
+  Si algo falla, mandar los archivos de ese dia.
 
 == ACTUALIZACIONES ==
 - Se actualiza solo cuando Yalo publica una version nueva: la baja, verifica la firma y la aplica

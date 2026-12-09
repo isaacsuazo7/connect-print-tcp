@@ -33,6 +33,7 @@ const {
   ESTADO_TRABAJO,
   IdentidadAgente,
   ipDelCliente,
+  LogDiagnostico,
   esLoopback,
   esDeLaRedLocal,
   ipPrincipal,
@@ -123,9 +124,14 @@ const configuracion = { exigirToken: false, restringirCors: false, tiemposCola: 
 // ---------------------------------------------------------------------------------------------------
 
 const eventos = new RegistroEventos();
+// DiagnÃ³stico en disco (ver print-core/log-diagnostico.js): %ProgramData%\Yalo\PrintAgent\logs\diagnostico-AAAA-MM-DD.log
+const diagnostico = new LogDiagnostico(path.join(CARPETA_DATOS, "logs"));
+const diag = (tipo, datos) => diagnostico.escribir(tipo, datos);
 const log = (...mensaje) => {
   console.log(new Date().toISOString(), ...mensaje);
-  eventos.agregar(comoTexto(mensaje));
+  const texto = comoTexto(mensaje);
+  eventos.agregar(texto);
+  diag("log", { mensaje: texto });
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -158,6 +164,7 @@ const avisarANube = (tipo, datos) => {
 const discovery = new Discovery({
   registro,
   log,
+  diag,
   alMoverse: ({ impresora, antes, despues }) =>
     avisarANube("printer_ip_changed", { CodImpresora: impresora.codImpresora, Mac: impresora.mac, IpAnterior: antes, IpNueva: despues }),
 });
@@ -177,6 +184,7 @@ const monitor = new MonitorImpresoras({
   registro,
   serializador,
   log,
+  diag,
   // Trabada = contesta ping pero no acepta conexiones (QA 20-nov): /health lo dice con `enRed`.
   hacerPing: respondePing,
   alCambiar: ({ impresora, de, a }) => {
@@ -342,6 +350,15 @@ async function enviarSegunEstado(impresora, trabajo) {
     ...(VERIFICAR_OTRA_IMPRESORA_EN_IP && { verificarDestino: (host) => otraImpresoraEn(impresora, host) }),
   });
   if (envio.consulta) monitor.registrarConsulta(impresora, envio.consulta);
+  diag("envio", {
+    impresora: impresora.nombre || impresora.clave,
+    destino: `${trabajo.host}:${trabajo.puerto}`,
+    bytes: trabajo.datos?.length ?? null,
+    consulta: envio.consulta ? { estado: envio.consulta.estado, ms: envio.consulta.ms } : null,
+    resultado: envio.resultado,
+    error: envio.error,
+    ms: envio.ms,
+  });
   return envio;
 }
 
@@ -398,6 +415,18 @@ const imprimirAhora = (impresora, datos) => {
 // ---------------------------------------------------------------------------------------------------
 
 const app = express();
+// DiagnÃ³stico: quiÃ©n pidiÃ³ quÃ© y cuÃ¡nto esperÃ³. /health no (lo consultan todos los equipos cada pocos segundos).
+app.use((req, res, next) => {
+  if (req.path === "/health") {
+    next();
+    return;
+  }
+  const inicio = Date.now();
+  res.on("finish", () => {
+    diag("http", { metodo: req.method, ruta: req.path, remoto: ipDelCliente(req.socket.remoteAddress), origen: req.headers.origin || null, status: res.statusCode, ms: Date.now() - inicio });
+  });
+  next();
+});
 const proteccion = crearProteccion(() => configuracion, () => identidad.tokenLocal);
 app.use(proteccion.cors);
 // OBS-14 (QA 19-nov) cerró la API a esta PC; el 9-dic dejó sin imprimir a las cajas que usan la PC del servicio
@@ -675,6 +704,29 @@ setInterval(() => discovery.ubicar(), INTERVALO_DISCOVERY_MS);
 if (actualizador) actualizador.iniciar();
 inventario.iniciar();
 heartbeat.evento("agent_started", { Version: VERSION });
+diag("inicio", { version: VERSION, node: process.version, ips: ipsActuales, carpetaDatos: CARPETA_DATOS });
+
+// Resumen cada minuto: estado y latencia de cada impresora, memoria y el mayor atraso del event loop (si es alto,
+// el propio agente estÃ¡ saturado y no la red ni la impresora).
+const INTERVALO_RESUMEN_MS = 60000;
+const MUESTRA_LAG_MS = 1000;
+let mayorAtrasoMs = 0;
+let esperadoEn = Date.now() + MUESTRA_LAG_MS;
+setInterval(() => {
+  mayorAtrasoMs = Math.max(mayorAtrasoMs, Date.now() - esperadoEn);
+  esperadoEn = Date.now() + MUESTRA_LAG_MS;
+}, MUESTRA_LAG_MS).unref();
+setInterval(() => {
+  diag("resumen", {
+    atrasoEventLoopMs: mayorAtrasoMs,
+    rssMb: Math.round(process.memoryUsage().rss / 1048576),
+    impresoras: registro.lista().map((i) => {
+      const e = monitor.estadoDe(i);
+      return { n: i.nombre || i.clave, ip: i.ip, estado: e.estado, ms: e.latenciaMs ?? null };
+    }),
+  });
+  mayorAtrasoMs = 0;
+}, INTERVALO_RESUMEN_MS).unref();
 heartbeat.iniciar();
 
 if (SUPERVISADO) {

@@ -21,6 +21,9 @@ const INTERVALO_REVISION_MS = 15000;
  * primera lectura; papel y tapa tienen su propio bit y se informan al instante.
  */
 const CONFIRMAR_ERROR_MS = 10000;
+/** Un sondeo (o su espera de turno) que tarda esto o más va al log de diagnóstico. */
+const SONDEO_LENTO_MS = 500;
+
 /**
  * 9-dic (CIMA y Nómada, hora pico): varias PC y tablets consultan las mismas impresoras y una impresora térmica
  * atiende un solo socket a la vez; la consulta que llega ocupada sale como "sin conexión" y la barra del POS y
@@ -45,8 +48,9 @@ class MonitorImpresoras {
    *           alCambiar?: (t: Transicion) => void, log?: (...m: unknown[]) => void, ahora?: () => number }} deps
    *   hacerPing: para marcar `enRed` cuando no acepta conexiones (trabada). Null = no se pregunta.
    */
-  constructor({ registro, serializador, consultar = consultarEstado, intervaloMs = INTERVALO_REVISION_MS, lecturasParaOffline = LECTURAS_PARA_OFFLINE, hacerPing = null, alCambiar = () => undefined, log = () => undefined, ahora = Date.now }) {
+  constructor({ registro, serializador, consultar = consultarEstado, intervaloMs = INTERVALO_REVISION_MS, lecturasParaOffline = LECTURAS_PARA_OFFLINE, hacerPing = null, alCambiar = () => undefined, log = () => undefined, diag = () => undefined, ahora = Date.now }) {
     this.ahora = ahora;
+    this.diag = diag;
     this.lecturasParaOffline = lecturasParaOffline;
     /** @type {Map<string, number>} lecturas seguidas sin conexión de una impresora que estaba bien */
     this.sinConexionSeguidas = new Map();
@@ -86,7 +90,13 @@ class MonitorImpresoras {
     if (this.enRevision.has(imp.clave)) return;
     this.enRevision.add(imp.clave);
     try {
-      const r = await this.serializador.ejecutar(imp.clave, () => this.consultar(imp.ip, imp.puerto));
+      const pedidoEn = Date.now();
+      let empezoEn = pedidoEn;
+      const r = await this.serializador.ejecutar(imp.clave, () => {
+        empezoEn = Date.now();
+        return this.consultar(imp.ip, imp.puerto);
+      });
+      this.diagnosticarSondeo(imp, r, empezoEn - pedidoEn);
       // Sin conexión no se sabe si soporta DLE EOT: se deja lo que se sabía (o null). Antes quedaba en
       // false y el inventario la contaba como "no soporta estado" (visto el 16-nov con "oficina" apagada).
       const soportaEstado = r.estado === ESTADO.OFFLINE ? null : r.soportaEstado;
@@ -101,6 +111,13 @@ class MonitorImpresoras {
     } finally {
       this.enRevision.delete(imp.clave);
     }
+  }
+
+  /** Al log de diagnóstico solo va lo anormal (no online, lento o que esperó turno detrás de un ticket): sondeo sano = ruido. */
+  diagnosticarSondeo(imp, r, esperaMs) {
+    const anormal = r.estado !== ESTADO.ONLINE || (r.ms ?? 0) >= SONDEO_LENTO_MS || esperaMs >= SONDEO_LENTO_MS;
+    if (!anormal) return;
+    this.diag("sondeo", { impresora: nombreDe(imp), ip: imp.ip, estado: r.estado, ms: r.ms ?? null, esperaTurnoMs: esperaMs });
   }
 
   /**
