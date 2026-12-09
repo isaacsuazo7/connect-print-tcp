@@ -34,7 +34,7 @@ const {
   IdentidadAgente,
   ipDelCliente,
   esLoopback,
-  esDeEstaPc,
+  esDeLaRedLocal,
   ipPrincipal,
   RegistroEventos,
   comoTexto,
@@ -394,15 +394,15 @@ const imprimirAhora = (impresora, datos) => {
 const app = express();
 const proteccion = crearProteccion(() => configuracion, () => identidad.tokenLocal);
 app.use(proteccion.cors);
-// OBS-14 (QA 19-nov): solo se atiende a esta PC. Las tablets imprimen directo con la APK y ningún local usa
-// otra PC imprimiendo a través de esta (confirmado el 20-nov); antes cualquier equipo de la red podía imprimir.
+// OBS-14 (QA 19-nov) cerró la API a esta PC; el 9-dic dejó sin imprimir a las cajas que usan la PC del servicio
+// (CIMA y Nómada). Ahora se atiende a esta PC y a los equipos de su misma red local; otras redes no.
 app.use((req, res, next) => {
-  if (esDeEstaPc(req.socket.remoteAddress, ipsActuales)) {
+  if (esDeLaRedLocal(req.socket.remoteAddress, ipsActuales)) {
     next();
     return;
   }
-  log(`Rechazado: ${req.method} ${req.path} desde ${ipDelCliente(req.socket.remoteAddress)} (solo se atiende a esta PC)`);
-  res.status(STATUS.PROHIBIDO).send({ message: "Solo se permite desde esta PC" });
+  log(`Rechazado: ${req.method} ${req.path} desde ${ipDelCliente(req.socket.remoteAddress)} (fuera de la red local de esta PC)`);
+  res.status(STATUS.PROHIBIDO).send({ message: "Solo se permite desde la red local de esta PC" });
 });
 app.use(bodyParser.json({ limit: TAMANO_MAXIMO_PEDIDO }));
 app.use(proteccion.token);

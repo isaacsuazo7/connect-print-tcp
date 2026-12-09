@@ -39,4 +39,22 @@ function esDeEstaPc(direccionRemota, ipsDeLaPc) {
   return esLoopback(direccionRemota) || ipsDeLaPc.includes(ipDelCliente(direccionRemota));
 }
 
-module.exports = { ipDelCliente, esLoopback, ipPrincipal, esDeEstaPc };
+const esIPv4 = (ip) => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip);
+const esPrivada = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+
+/**
+ * ¿El pedido viene de esta PC o de otro equipo de su misma red local (mismo /24, red privada)?
+ * Corrige OBS-14, que dejaba afuera a las cajas y tablets que imprimen a través de la PC del servicio
+ * (9-dic, CIMA y Nómada: "ninguna caja se conecta"). Sigue sin aceptar IPs de otras redes ni públicas.
+ * shortcut: solo /24, no lee la máscara real; si un local usa una red más ancha (/23, /16) hay que leerla.
+ * @param {string} direccionRemota req.socket.remoteAddress
+ * @param {string[]} ipsDeLaPc
+ */
+function esDeLaRedLocal(direccionRemota, ipsDeLaPc) {
+  if (esDeEstaPc(direccionRemota, ipsDeLaPc)) return true;
+  const ip = ipDelCliente(direccionRemota);
+  if (!esIPv4(ip)) return false;
+  return ipsDeLaPc.some((propia) => esIPv4(propia) && esPrivada(propia) && prefijo24(propia) === prefijo24(ip));
+}
+
+module.exports = { ipDelCliente, esLoopback, ipPrincipal, esDeEstaPc, esDeLaRedLocal };

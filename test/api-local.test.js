@@ -105,3 +105,16 @@ test("OBS-14: solo se atiende a esta PC (loopback o una IP propia), no a otros e
   assert.equal(esDeEstaPc("10.0.30.50", ips), false, "otra PC o tablet de la red");
   assert.equal(esDeEstaPc("::ffff:10.0.30.50", ips), false);
 });
+
+test("9-dic: se atiende a esta PC y a su misma red local (/24 privada), no a otras redes ni a IPs públicas", () => {
+  const { esDeLaRedLocal } = require("../print-core/red-del-agente");
+  const ips = ["192.168.110.14", "169.254.7.7"];
+  assert.equal(esDeLaRedLocal("127.0.0.1", ips), true);
+  assert.equal(esDeLaRedLocal("::ffff:192.168.110.14", ips), true, "esta PC por su IP");
+  assert.equal(esDeLaRedLocal("::ffff:192.168.110.50", ips), true, "otra caja o tablet del local");
+  assert.equal(esDeLaRedLocal("192.168.111.50", ips), false, "otra subred");
+  assert.equal(esDeLaRedLocal("10.0.0.5", ips), false);
+  assert.equal(esDeLaRedLocal("169.254.7.9", ips), false, "link-local no es la red del local");
+  assert.equal(esDeLaRedLocal("8.8.8.8", ["8.8.8.4"]), false, "una IP pública propia no abre su /24");
+  assert.equal(esDeLaRedLocal("", ips), false);
+});
