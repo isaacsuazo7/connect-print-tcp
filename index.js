@@ -323,6 +323,9 @@ const buscarImpresora = (id) =>
  * Imprime al momento en donde esté la impresora. Si no conecta y se conoce su MAC, la busca en la red
  * y, si se movió, reintenta UNA vez en la IP nueva (seguro: "fallido" = no se mandó nada).
  */
+/** BUG-17: comparar la MAC que contesta en la IP antes de mandar. Apagado desde la 2.0.2 (ver abajo). */
+const VERIFICAR_OTRA_IMPRESORA_EN_IP = false;
+
 /**
  * BUG-10 (QA 19-nov): pregunta el estado justo antes de mandar; sin papel o con la tapa abierta no manda
  * nada y devuelve fallido con error sin_papel / tapa_abierta (ver envio-con-estado.js).
@@ -333,7 +336,10 @@ async function enviarSegunEstado(impresora, trabajo) {
     enviar: enviarTrabajo,
     consultar: consultarEstado,
     conocido: monitor.estadoDe(impresora),
-    verificarDestino: (host) => otraImpresoraEn(impresora, host),
+    // Apagado (9-dic, locales con varias impresoras en la misma IP): no se compara la MAC de la IP antes de mandar.
+    // shortcut: sin esto, si otra impresora toma la IP vieja la comanda sale en la equivocada (BUG-17); volver a
+    // activar con VERIFICAR_OTRA_IMPRESORA_EN_IP = true cuando se confirme que no es la causa de las caídas.
+    ...(VERIFICAR_OTRA_IMPRESORA_EN_IP && { verificarDestino: (host) => otraImpresoraEn(impresora, host) }),
   });
   if (envio.consulta) monitor.registrarConsulta(impresora, envio.consulta);
   return envio;
