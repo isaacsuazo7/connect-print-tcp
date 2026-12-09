@@ -1,15 +1,17 @@
-== INSTALACION (o actualizacion) ==
+== INSTALACION (o actualizacion) - version 2.0.3 ==
 
 - Copiar el YaloPrinterService.exe compilado (npm run build && npm run packing -> dist) en la carpeta "resources".
 - Doble click en "install". Pide permisos de administrador.
 - Si habia una version anterior instalada, la reemplaza.
-- El servicio queda en el puerto 3000 y solo atiende a esta misma PC (otro equipo recibe "Solo se
-  permite desde esta PC"; las tablets usan la app).
+- El servicio queda en el puerto 3000 y atiende a esta PC y a los equipos de su misma red local (mismo
+  /24 privado, p. ej. 192.168.110.x). Otras redes reciben "Solo se permite desde la red local de esta PC".
 - El POS de esta PC lo encuentra solo: ya no hace falta copiar la IP en el POS ni en el flag de Chrome.
   Abrir el POS en esta PC y tocar Reconectar impresoras: activa el servidor de impresoras de la caja.
 - Arranca solo al prender la PC (con retardo, para esperar la red) y se reinicia solo si se cae.
 - Queda en %ProgramFiles%\Yalo\PrintAgent. La carpeta del paquete se puede borrar despues de instalar.
 - Logs y datos (cola, impresoras): %ProgramData%\Yalo\PrintAgent (servicio.log)
+- Log de diagnostico (para soporte): %ProgramData%\Yalo\PrintAgent\logs\diagnostico-AAAA-MM-DD.log (un archivo por dia, se conservan 7).
+  Si algo falla, mandar los archivos de ese dia.
 
 == ACTUALIZACIONES ==
 - Se actualiza solo cuando Yalo publica una version nueva: la baja, verifica la firma y la aplica

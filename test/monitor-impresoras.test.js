@@ -12,7 +12,7 @@ const RAPIDO = { timeoutConexionMs: 300, timeoutRespuestaMs: 150 };
 const FIJOS = 0x12;
 const con = (...bits) => bits.reduce((b, n) => b | (1 << n), FIJOS);
 
-function armar(impresoras) {
+function armar(impresoras, extra = {}) {
   const registro = new RegistroImpresoras(null);
   for (const imp of impresoras) registro.resolverDestino({ ip: imp.host, puerto: imp.puerto });
   const transiciones = [];
@@ -20,6 +20,8 @@ function armar(impresoras) {
     registro,
     serializador: new SerializadorPorImpresora(),
     consultar: (ip, puerto) => consultarEstado(ip, puerto, RAPIDO),
+    lecturasParaOffline: 1, // los casos de abajo miden el ciclo; la confirmación tiene sus propias pruebas
+    ...extra,
     alCambiar: (t) => transiciones.push(`${t.de}→${t.a}`),
   });
   return { registro, monitor, transiciones };
@@ -281,4 +283,51 @@ test("OBS-03: sin papel y tapa abierta se informan al instante (no esperan confi
   await monitor.revisarTodas();
   assert.equal(monitor.estadoDe(registrada).estado, ESTADO.ERROR_PAPEL);
   await imp.cerrar();
+});
+
+test("una impresora que estaba bien no pasa a offline por una lectura suelta: hacen falta 3 seguidas", async () => {
+  const imp = await crearImpresora({ modo: "ok" });
+  const { registro, monitor, transiciones } = armar([imp], { lecturasParaOffline: 3 });
+  const [registrada] = registro.lista();
+
+  await monitor.revisarTodas();
+  await imp.cerrar(); // otra PC la tiene ocupada o está apagada: aquí no se distingue
+  await monitor.revisarTodas();
+  await monitor.revisarTodas();
+  assert.equal(monitor.estadoDe(registrada).estado, ESTADO.ONLINE, "con 2 lecturas sin conexión sigue online");
+  await monitor.revisarTodas();
+  assert.equal(monitor.estadoDe(registrada).estado, ESTADO.OFFLINE, "a la tercera se informa");
+  assert.deepEqual(transiciones, ["unknown→online", "online→offline"]);
+});
+
+test("una lectura buena entre dos fallos reinicia la cuenta", async () => {
+  const imp = await crearImpresora({ modo: "ok" });
+  let responde = true;
+  const { registro, monitor, transiciones } = armar([imp], {
+    lecturasParaOffline: 3,
+    consultar: async () => (responde ? { estado: ESTADO.ONLINE, soportaEstado: true, detalle: {} } : { estado: ESTADO.OFFLINE, soportaEstado: null, detalle: {} }),
+  });
+  const [registrada] = registro.lista();
+
+  await monitor.revisarTodas();
+  responde = false;
+  await monitor.revisarTodas();
+  await monitor.revisarTodas();
+  responde = true;
+  await monitor.revisarTodas();
+  responde = false;
+  await monitor.revisarTodas();
+  await monitor.revisarTodas();
+  assert.equal(monitor.estadoDe(registrada).estado, ESTADO.ONLINE);
+  assert.deepEqual(transiciones, ["unknown→online"]);
+  await imp.cerrar();
+});
+
+test("sin estado previo (recién arrancó el agente) una impresora apagada se informa de una vez", async () => {
+  const imp = await crearImpresora({ modo: "ok" });
+  await imp.cerrar();
+  const { registro, monitor, transiciones } = armar([imp], { lecturasParaOffline: 3 });
+  await monitor.revisarTodas();
+  assert.equal(monitor.estadoDe(registro.lista()[0]).estado, ESTADO.OFFLINE);
+  assert.deepEqual(transiciones, ["unknown→offline"]);
 });

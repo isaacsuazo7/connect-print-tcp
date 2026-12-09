@@ -18,6 +18,7 @@ module.exports = {
   ...require("./identidad-agente"),
   ...require("./red-del-agente"),
   ...require("./registro-eventos"),
+  ...require("./log-diagnostico"),
   ...require("./ticket-prueba"),
   ...require("./seguridad"),
   ...require("./nube/heartbeat"),

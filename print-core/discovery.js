@@ -32,8 +32,9 @@ class Discovery {
    *           alMoverse?: (cambio: { impresora: object, antes: string, despues: string }) => void,
    *           log?: (...m: unknown[]) => void }} deps
    */
-  constructor({ registro, red = redReal, alMoverse = () => undefined, log = () => undefined }) {
+  constructor({ registro, red = redReal, alMoverse = () => undefined, log = () => undefined, diag = () => undefined }) {
     this.registro = registro;
+    this.diag = diag;
     this.red = red;
     this.alMoverse = alMoverse;
     this.log = log;
@@ -68,7 +69,10 @@ class Discovery {
     // una impresora de otra red que nunca va a aparecer en el ARP sería ruido.
     const falta = impresoras.some((i) => (i.mac && !ipsDeMac(tabla, i.mac).includes(i.ip)) || (!i.mac && i.macAnterior));
     if (forzarBarrido || falta) {
-      await this.red.barrer(prefijosABarrer(impresoras, this.red.ipsLocales(), this.red.prefijo24));
+      const prefijos = prefijosABarrer(impresoras, this.red.ipsLocales(), this.red.prefijo24);
+      const inicio = Date.now();
+      await this.red.barrer(prefijos);
+      this.diag("barrido", { prefijos, ms: Date.now() - inicio, forzado: forzarBarrido, faltan: impresoras.filter((i) => i.mac && !ipsDeMac(tabla, i.mac).includes(i.ip)).map((i) => i.nombre || i.clave) });
       tabla = await this.red.leerTablaArp();
     }
 
@@ -116,6 +120,7 @@ class Discovery {
       this.registro.marcarDiscovery(imp, DISCOVERY.OK);
       const cambio = { impresora: imp, antes, despues };
       this.log(`printer_ip_changed ${imp.nombre || imp.clave} (${imp.mac}): ${antes} → ${despues}`);
+      this.diag("ip_movida", { impresora: imp.nombre || imp.clave, mac: imp.mac, antes, despues, ipsConEsaMac: ips });
       this.alMoverse(cambio);
       return cambio;
     }

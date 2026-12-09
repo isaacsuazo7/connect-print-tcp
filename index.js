@@ -33,8 +33,9 @@ const {
   ESTADO_TRABAJO,
   IdentidadAgente,
   ipDelCliente,
+  LogDiagnostico,
   esLoopback,
-  esDeEstaPc,
+  esDeLaRedLocal,
   ipPrincipal,
   RegistroEventos,
   comoTexto,
@@ -123,9 +124,14 @@ const configuracion = { exigirToken: false, restringirCors: false, tiemposCola: 
 // ---------------------------------------------------------------------------------------------------
 
 const eventos = new RegistroEventos();
+// DiagnÃ³stico en disco (ver print-core/log-diagnostico.js): %ProgramData%\Yalo\PrintAgent\logs\diagnostico-AAAA-MM-DD.log
+const diagnostico = new LogDiagnostico(path.join(CARPETA_DATOS, "logs"));
+const diag = (tipo, datos) => diagnostico.escribir(tipo, datos);
 const log = (...mensaje) => {
   console.log(new Date().toISOString(), ...mensaje);
-  eventos.agregar(comoTexto(mensaje));
+  const texto = comoTexto(mensaje);
+  eventos.agregar(texto);
+  diag("log", { mensaje: texto });
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -158,6 +164,7 @@ const avisarANube = (tipo, datos) => {
 const discovery = new Discovery({
   registro,
   log,
+  diag,
   alMoverse: ({ impresora, antes, despues }) =>
     avisarANube("printer_ip_changed", { CodImpresora: impresora.codImpresora, Mac: impresora.mac, IpAnterior: antes, IpNueva: despues }),
 });
@@ -177,6 +184,7 @@ const monitor = new MonitorImpresoras({
   registro,
   serializador,
   log,
+  diag,
   // Trabada = contesta ping pero no acepta conexiones (QA 20-nov): /health lo dice con `enRed`.
   hacerPing: respondePing,
   alCambiar: ({ impresora, de, a }) => {
@@ -323,6 +331,9 @@ const buscarImpresora = (id) =>
  * Imprime al momento en donde esté la impresora. Si no conecta y se conoce su MAC, la busca en la red
  * y, si se movió, reintenta UNA vez en la IP nueva (seguro: "fallido" = no se mandó nada).
  */
+/** BUG-17: comparar la MAC que contesta en la IP antes de mandar. Apagado desde la 2.0.2 (ver abajo). */
+const VERIFICAR_OTRA_IMPRESORA_EN_IP = false;
+
 /**
  * BUG-10 (QA 19-nov): pregunta el estado justo antes de mandar; sin papel o con la tapa abierta no manda
  * nada y devuelve fallido con error sin_papel / tapa_abierta (ver envio-con-estado.js).
@@ -333,9 +344,21 @@ async function enviarSegunEstado(impresora, trabajo) {
     enviar: enviarTrabajo,
     consultar: consultarEstado,
     conocido: monitor.estadoDe(impresora),
-    verificarDestino: (host) => otraImpresoraEn(impresora, host),
+    // Apagado (9-dic, locales con varias impresoras en la misma IP): no se compara la MAC de la IP antes de mandar.
+    // shortcut: sin esto, si otra impresora toma la IP vieja la comanda sale en la equivocada (BUG-17); volver a
+    // activar con VERIFICAR_OTRA_IMPRESORA_EN_IP = true cuando se confirme que no es la causa de las caídas.
+    ...(VERIFICAR_OTRA_IMPRESORA_EN_IP && { verificarDestino: (host) => otraImpresoraEn(impresora, host) }),
   });
   if (envio.consulta) monitor.registrarConsulta(impresora, envio.consulta);
+  diag("envio", {
+    impresora: impresora.nombre || impresora.clave,
+    destino: `${trabajo.host}:${trabajo.puerto}`,
+    bytes: trabajo.datos?.length ?? null,
+    consulta: envio.consulta ? { estado: envio.consulta.estado, ms: envio.consulta.ms } : null,
+    resultado: envio.resultado,
+    error: envio.error,
+    ms: envio.ms,
+  });
   return envio;
 }
 
@@ -392,17 +415,29 @@ const imprimirAhora = (impresora, datos) => {
 // ---------------------------------------------------------------------------------------------------
 
 const app = express();
-const proteccion = crearProteccion(() => configuracion, () => identidad.tokenLocal);
-app.use(proteccion.cors);
-// OBS-14 (QA 19-nov): solo se atiende a esta PC. Las tablets imprimen directo con la APK y ningún local usa
-// otra PC imprimiendo a través de esta (confirmado el 20-nov); antes cualquier equipo de la red podía imprimir.
+// DiagnÃ³stico: quiÃ©n pidiÃ³ quÃ© y cuÃ¡nto esperÃ³. /health no (lo consultan todos los equipos cada pocos segundos).
 app.use((req, res, next) => {
-  if (esDeEstaPc(req.socket.remoteAddress, ipsActuales)) {
+  if (req.path === "/health") {
     next();
     return;
   }
-  log(`Rechazado: ${req.method} ${req.path} desde ${ipDelCliente(req.socket.remoteAddress)} (solo se atiende a esta PC)`);
-  res.status(STATUS.PROHIBIDO).send({ message: "Solo se permite desde esta PC" });
+  const inicio = Date.now();
+  res.on("finish", () => {
+    diag("http", { metodo: req.method, ruta: req.path, remoto: ipDelCliente(req.socket.remoteAddress), origen: req.headers.origin || null, status: res.statusCode, ms: Date.now() - inicio });
+  });
+  next();
+});
+const proteccion = crearProteccion(() => configuracion, () => identidad.tokenLocal);
+app.use(proteccion.cors);
+// OBS-14 (QA 19-nov) cerró la API a esta PC; el 9-dic dejó sin imprimir a las cajas que usan la PC del servicio
+// (CIMA y Nómada). Ahora se atiende a esta PC y a los equipos de su misma red local; otras redes no.
+app.use((req, res, next) => {
+  if (esDeLaRedLocal(req.socket.remoteAddress, ipsActuales)) {
+    next();
+    return;
+  }
+  log(`Rechazado: ${req.method} ${req.path} desde ${ipDelCliente(req.socket.remoteAddress)} (fuera de la red local de esta PC)`);
+  res.status(STATUS.PROHIBIDO).send({ message: "Solo se permite desde la red local de esta PC" });
 });
 app.use(bodyParser.json({ limit: TAMANO_MAXIMO_PEDIDO }));
 app.use(proteccion.token);
@@ -669,6 +704,29 @@ setInterval(() => discovery.ubicar(), INTERVALO_DISCOVERY_MS);
 if (actualizador) actualizador.iniciar();
 inventario.iniciar();
 heartbeat.evento("agent_started", { Version: VERSION });
+diag("inicio", { version: VERSION, node: process.version, ips: ipsActuales, carpetaDatos: CARPETA_DATOS });
+
+// Resumen cada minuto: estado y latencia de cada impresora, memoria y el mayor atraso del event loop (si es alto,
+// el propio agente estÃ¡ saturado y no la red ni la impresora).
+const INTERVALO_RESUMEN_MS = 60000;
+const MUESTRA_LAG_MS = 1000;
+let mayorAtrasoMs = 0;
+let esperadoEn = Date.now() + MUESTRA_LAG_MS;
+setInterval(() => {
+  mayorAtrasoMs = Math.max(mayorAtrasoMs, Date.now() - esperadoEn);
+  esperadoEn = Date.now() + MUESTRA_LAG_MS;
+}, MUESTRA_LAG_MS).unref();
+setInterval(() => {
+  diag("resumen", {
+    atrasoEventLoopMs: mayorAtrasoMs,
+    rssMb: Math.round(process.memoryUsage().rss / 1048576),
+    impresoras: registro.lista().map((i) => {
+      const e = monitor.estadoDe(i);
+      return { n: i.nombre || i.clave, ip: i.ip, estado: e.estado, ms: e.latenciaMs ?? null };
+    }),
+  });
+  mayorAtrasoMs = 0;
+}, INTERVALO_RESUMEN_MS).unref();
 heartbeat.iniciar();
 
 if (SUPERVISADO) {

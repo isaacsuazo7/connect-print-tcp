@@ -21,6 +21,16 @@ const INTERVALO_REVISION_MS = 15000;
  * primera lectura; papel y tapa tienen su propio bit y se informan al instante.
  */
 const CONFIRMAR_ERROR_MS = 10000;
+/** Un sondeo (o su espera de turno) que tarda esto o más va al log de diagnóstico. */
+const SONDEO_LENTO_MS = 500;
+
+/**
+ * 9-dic (CIMA y Nómada, hora pico): varias PC y tablets consultan las mismas impresoras y una impresora térmica
+ * atiende un solo socket a la vez; la consulta que llega ocupada sale como "sin conexión" y la barra del POS y
+ * las alertas a SAC parpadeaban. Una impresora que estaba bien se informa offline solo tras esta cantidad de
+ * lecturas seguidas sin conexión (15 s entre una y otra). Un envío fallido sí la baja al instante.
+ */
+const LECTURAS_PARA_OFFLINE = 3;
 /** Errores que solo ve DLE EOT: la impresora sigue aceptando conexiones y datos con ellos. */
 const ESTADOS_CON_PAPEL_O_TAPA = new Set([ESTADO.ERROR_TAPA, ESTADO.ERROR_PAPEL, ESTADO.ERROR]);
 
@@ -38,8 +48,12 @@ class MonitorImpresoras {
    *           alCambiar?: (t: Transicion) => void, log?: (...m: unknown[]) => void, ahora?: () => number }} deps
    *   hacerPing: para marcar `enRed` cuando no acepta conexiones (trabada). Null = no se pregunta.
    */
-  constructor({ registro, serializador, consultar = consultarEstado, intervaloMs = INTERVALO_REVISION_MS, hacerPing = null, alCambiar = () => undefined, log = () => undefined, ahora = Date.now }) {
+  constructor({ registro, serializador, consultar = consultarEstado, intervaloMs = INTERVALO_REVISION_MS, lecturasParaOffline = LECTURAS_PARA_OFFLINE, hacerPing = null, alCambiar = () => undefined, log = () => undefined, diag = () => undefined, ahora = Date.now }) {
     this.ahora = ahora;
+    this.diag = diag;
+    this.lecturasParaOffline = lecturasParaOffline;
+    /** @type {Map<string, number>} lecturas seguidas sin conexión de una impresora que estaba bien */
+    this.sinConexionSeguidas = new Map();
     /** @type {Map<string, number>} desde cuándo una impresora contesta "error" sin confirmar (OBS-03) */
     this.errorSinConfirmarDesde = new Map();
     this.registro = registro;
@@ -76,13 +90,20 @@ class MonitorImpresoras {
     if (this.enRevision.has(imp.clave)) return;
     this.enRevision.add(imp.clave);
     try {
-      const r = await this.serializador.ejecutar(imp.clave, () => this.consultar(imp.ip, imp.puerto));
+      const pedidoEn = Date.now();
+      let empezoEn = pedidoEn;
+      const r = await this.serializador.ejecutar(imp.clave, () => {
+        empezoEn = Date.now();
+        return this.consultar(imp.ip, imp.puerto);
+      });
+      this.diagnosticarSondeo(imp, r, empezoEn - pedidoEn);
       // Sin conexión no se sabe si soporta DLE EOT: se deja lo que se sabía (o null). Antes quedaba en
       // false y el inventario la contaba como "no soporta estado" (visto el 16-nov con "oficina" apagada).
       const soportaEstado = r.estado === ESTADO.OFFLINE ? null : r.soportaEstado;
       // Fuera del turno de la impresora (no frena tickets): solo cuando no aceptó la conexión.
       const detalle = r.estado === ESTADO.OFFLINE ? await this.detalleSinConexion(imp) : r.detalle;
       if (!this.errorConfirmado(imp, r.estado)) return;
+      if (!this.offlineConfirmado(imp, r.estado)) return;
       this.registrar(imp, this.estadoSegunDiscovery(imp, r.estado), detalle, soportaEstado);
       this.estados.get(imp.clave).latenciaMs = r.estado === ESTADO.OFFLINE ? null : r.ms ?? null;
     } catch (error) {
@@ -90,6 +111,13 @@ class MonitorImpresoras {
     } finally {
       this.enRevision.delete(imp.clave);
     }
+  }
+
+  /** Al log de diagnóstico solo va lo anormal (no online, lento o que esperó turno detrás de un ticket): sondeo sano = ruido. */
+  diagnosticarSondeo(imp, r, esperaMs) {
+    const anormal = r.estado !== ESTADO.ONLINE || (r.ms ?? 0) >= SONDEO_LENTO_MS || esperaMs >= SONDEO_LENTO_MS;
+    if (!anormal) return;
+    this.diag("sondeo", { impresora: nombreDe(imp), ip: imp.ip, estado: r.estado, ms: r.ms ?? null, esperaTurnoMs: esperaMs });
   }
 
   /**
@@ -126,10 +154,27 @@ class MonitorImpresoras {
   }
 
   /**
+   * false = una impresora que estaba bien no contestó, pero todavía no son suficientes lecturas seguidas: se
+   * deja lo que se sabía. Sin estado previo, o si ya estaba caída, se informa de una vez.
+   */
+  offlineConfirmado(imp, estado) {
+    if (estado !== ESTADO.OFFLINE) {
+      this.sinConexionSeguidas.delete(imp.clave);
+      return true;
+    }
+    const anterior = this.estadoDe(imp).estado;
+    if (anterior === ESTADO.DESCONOCIDO || anterior === ESTADO.OFFLINE || anterior === ESTADO.NOT_FOUND) return true;
+    const seguidas = (this.sinConexionSeguidas.get(imp.clave) ?? 0) + 1;
+    this.sinConexionSeguidas.set(imp.clave, seguidas);
+    return seguidas >= this.lecturasParaOffline;
+  }
+
+  /**
    * Lo que se sabe por un trabajo de impresión, sin esperar la próxima vuelta.
    * @param {string} [error] fallido por papel o tapa = no se mandó; el estado ya lo dejó registrarConsulta.
    */
   registrarEnvio(imp, resultado, error) {
+    this.sinConexionSeguidas.delete(imp.clave);
     if (resultado === RESULTADO.FALLIDO && esErrorFisico(error)) return;
     if (resultado === RESULTADO.IMPRESO) {
       // Imprimió: está online, salvo que ya se sepa algo más fino (p. ej. papel por acabarse).
@@ -205,4 +250,4 @@ class MonitorImpresoras {
 
 const nombreDe = (imp) => imp.nombre || imp.clave;
 
-module.exports = { MonitorImpresoras, INTERVALO_REVISION_MS, CONFIRMAR_ERROR_MS };
+module.exports = { MonitorImpresoras, INTERVALO_REVISION_MS, CONFIRMAR_ERROR_MS, LECTURAS_PARA_OFFLINE };
